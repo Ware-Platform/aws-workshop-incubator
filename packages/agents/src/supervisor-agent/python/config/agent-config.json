@@ -1,0 +1,21 @@
+{
+  "agent_name": "supervisor-agent",
+  "agent_version": "1.0.0",
+  "agentcore": {
+    "memory_endpoint": "${AGENTCORE_MEMORY_ENDPOINT}",
+    "gateway_endpoint": "${AGENTCORE_GATEWAY_ENDPOINT}",
+    "identity_endpoint": "${AGENTCORE_IDENTITY_ENDPOINT}",
+    "runtime_endpoint": "${AGENTCORE_RUNTIME_ENDPOINT}",
+    "region": "${AWS_REGION}"
+  },
+  "memory": {
+    "short_term_retention_seconds": 3600,
+    "long_term_retention_days": 90,
+    "max_context_messages": 50
+  },
+  "websocket_endpoint": "${WEBSOCKET_API_ENDPOINT}",
+  "log_level": "INFO",
+  "intent_analysis_model": "anthropic.claude-3-sonnet-20240229-v1:0",
+  "max_sub_agent_retries": 3,
+  "sub_agent_timeout_seconds": 30
+}

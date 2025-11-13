@@ -1,0 +1,29 @@
+{
+  "sub_agents": [
+    {
+      "name": "service-desk-agent",
+      "type": "specialized",
+      "capabilities": [
+        "query_by_phone",
+        "query_by_name",
+        "get_ticket_details",
+        "search_tickets"
+      ],
+      "mcp_server": "halopsa-mcp-server",
+      "description": "Queries HaloPSA ticketing system for client tickets and support information",
+      "enabled": true
+    },
+    {
+      "name": "knowledgebase-agent",
+      "type": "specialized",
+      "capabilities": [
+        "search",
+        "get_article",
+        "get_related"
+      ],
+      "mcp_server": "confluence-mcp-server",
+      "description": "Searches Confluence knowledge base for relevant articles and solutions",
+      "enabled": true
+    }
+  ]
+}

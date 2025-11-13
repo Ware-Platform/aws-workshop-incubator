@@ -1,0 +1,19 @@
+{
+  "agent_name": "service-desk-agent",
+  "agent_version": "1.0.0",
+  "description": "Service Desk Agent for HaloPSA ticket management",
+  "agentcore": {
+    "gateway_endpoint": "${AGENTCORE_GATEWAY_ENDPOINT}",
+    "identity_endpoint": "${AGENTCORE_IDENTITY_ENDPOINT}",
+    "runtime_endpoint": "${AGENTCORE_RUNTIME_ENDPOINT}",
+    "region": "${AWS_REGION}"
+  },
+  "halopsa": {
+    "mcp_server_name": "halopsa-mcp-server",
+    "timeout_seconds": 30,
+    "max_retries": 3,
+    "rate_limit_per_second": 10
+  },
+  "log_level": "INFO",
+  "response_timeout_seconds": 30
+}
