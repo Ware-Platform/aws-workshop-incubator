@@ -15,6 +15,7 @@ import {
   TicketInfo,
   KnowledgeArticle,
 } from '@agentcore-service-desk/shared-types';
+import { createLogger } from '../shared/structured-logger';
 
 // Environment variables
 const CONNECTIONS_TABLE = process.env.CONNECTIONS_TABLE_NAME || '';
@@ -26,6 +27,9 @@ const docClient = DynamoDBDocumentClient.from(dynamoClient);
 
 // API Gateway Management API client (initialized per request with endpoint)
 let apiGatewayClient: ApiGatewayManagementApiClient | null = null;
+
+// Create logger instance
+const logger = createLogger();
 
 interface MessageQueueItem {
   queueId: string;
@@ -41,19 +45,25 @@ interface MessageQueueItem {
  * Main handler for agent insights
  */
 export const handler: Handler = async (event) => {
-  console.log('Insights Publisher Lambda invoked', { event });
+  const startTime = Date.now();
+  logger.logInvocationStart(event);
 
   try {
     // Parse agent response
     const agentResponse = parseAgentResponse(event);
 
     if (!agentResponse) {
-      console.warn('No valid agent response found');
+      logger.warn('No valid agent response found');
       return {
         statusCode: 400,
         body: JSON.stringify({ message: 'Invalid agent response' }),
       };
     }
+
+    const requestLogger = logger.child({
+      agentName: agentResponse.agentName,
+      requestId: agentResponse.requestId,
+    });
 
     // Format insight data
     const insight = formatInsight(agentResponse);
@@ -94,7 +104,9 @@ export const handler: Handler = async (event) => {
     const success = await publishToConnection(connectionId, insight);
 
     if (success) {
-      console.log('Successfully published insight', { sessionId, connectionId });
+      requestLogger.info('Successfully published insight', { sessionId, connectionId });
+      const duration = Date.now() - startTime;
+      logger.logInvocationEnd(duration, true);
       return {
         statusCode: 200,
         body: JSON.stringify({ message: 'Insight published' }),
@@ -102,13 +114,17 @@ export const handler: Handler = async (event) => {
     } else {
       // Connection is stale, queue message
       await queueMessage(sessionId, insight);
+      const duration = Date.now() - startTime;
+      logger.logInvocationEnd(duration, true);
       return {
         statusCode: 202,
         body: JSON.stringify({ message: 'Message queued - connection unavailable' }),
       };
     }
   } catch (error) {
-    console.error('Error publishing insight', { error });
+    requestLogger.error('Error publishing insight', error as Error);
+    const duration = Date.now() - startTime;
+    logger.logInvocationEnd(duration, false);
     return {
       statusCode: 500,
       body: JSON.stringify({ message: 'Failed to publish insight' }),

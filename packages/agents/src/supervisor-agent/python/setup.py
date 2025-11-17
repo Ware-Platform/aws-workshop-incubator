@@ -6,11 +6,9 @@ setup(
     description="Supervisor Agent for AgentCore Service Desk System",
     packages=find_packages(where="src"),
     package_dir={"": "src"},
-    python_requires=">=3.11",
+    python_requires=">=3.11,<4.0",
     install_requires=[
-        "strands-agents>=0.1.0",
         "boto3>=1.34.0",
-        "aws-agentcore-runtime>=0.1.0",
         "pydantic>=2.5.0",
         "aiohttp>=3.9.0",
         "python-json-logger>=2.0.7",

@@ -67,13 +67,25 @@ async def process_event(event: Dict[str, Any]) -> Dict[str, Any]:
         Response dictionary
     """
     try:
-        # Parse request
+        # Parse request - handle both API Gateway and direct Lambda invocation
         if isinstance(event.get('body'), str):
             body = json.loads(event['body'])
         else:
             body = event.get('body', event)
         
-        request = ServiceDeskAgentRequest(**body)
+        # Extract action and parameters from the request
+        action = body.get('action')
+        parameters = body.get('parameters', {})
+        context_data = body.get('context', {})
+        
+        if not action:
+            raise ValueError("Missing 'action' in request")
+        
+        # Create ServiceDeskAgentRequest
+        request = ServiceDeskAgentRequest(
+            action=action,
+            parameters=parameters
+        )
         
         # Get agent instance
         agent = get_agent()
@@ -81,29 +93,30 @@ async def process_event(event: Dict[str, Any]) -> Dict[str, Any]:
         # Process request
         response = await agent.process_request(request)
         
-        # Return response
-        return {
-            'statusCode': 200,
-            'headers': {
-                'Content-Type': 'application/json'
-            },
-            'body': json.dumps(response.model_dump())
+        # Format response for Supervisor Agent
+        result = {
+            'success': response.success,
+            'request_id': response.request_id,
+            'timestamp': response.timestamp,
+            'tickets': [ticket.model_dump() for ticket in response.tickets] if response.tickets else [],
+            'error': response.error,
+            'metadata': response.metadata
         }
+        
+        # Return response
+        return result
         
     except Exception as e:
         logger.error(f"Error processing event: {e}", exc_info=True)
         
         return {
-            'statusCode': 500,
-            'headers': {
-                'Content-Type': 'application/json'
+            'success': False,
+            'error': {
+                'code': type(e).__name__,
+                'message': str(e)
             },
-            'body': json.dumps({
-                'error': {
-                    'code': type(e).__name__,
-                    'message': str(e)
-                }
-            })
+            'tickets': [],
+            'metadata': {}
         }
 
 

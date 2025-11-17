@@ -1,0 +1,20 @@
+{
+  "Records": [
+    {
+      "kinesis": {
+        "kinesisSchemaVersion": "1.0",
+        "partitionKey": "session-test-123",
+        "sequenceNumber": "49590338271490256608559692538361571095921575989136588898",
+        "data": "eyJUcmFuc2NyaXB0Ijp7IlJlc3VsdHMiOlt7IkFsdGVybmF0aXZlcyI6W3siVHJhbnNjcmlwdCI6IkhlbGxvLCBJJ20gaGF2aW5nIGEgcHJvYmxlbSB3aXRoIG15IGxhcHRvcCIsIkl0ZW1zIjpbeyJDb250ZW50IjoiSGVsbG8iLCJDb25maWRlbmNlIjowLjk1fSx7IkNvbnRlbnQiOiJJJ20iLCJDb25maWRlbmNlIjowLjkyfSx7IkNvbnRlbnQiOiJoYXZpbmciLCJDb25maWRlbmNlIjowLjkzfSx7IkNvbnRlbnQiOiJhIiwiQ29uZmlkZW5jZSI6MC45MX0seyJDb250ZW50IjoicHJvYmxlbSIsIkNvbmZpZGVuY2UiOjAuOTR9LHsiQ29udGVudCI6IndpdGgiLCJDb25maWRlbmNlIjowLjkyfSx7IkNvbnRlbnQiOiJteSIsIkNvbmZpZGVuY2UiOjAuOTF9LHsiQ29udGVudCI6ImxhcHRvcCIsIkNvbmZpZGVuY2UiOjAuOTZ9XX1dLCJJc1BhcnRpYWwiOmZhbHNlLCJQYXJ0aWNpcGFudFJvbGUiOiJDVVNUT01FUiIsIlNlbnRpbWVudCI6Ik5FVVRSQUwifV19LCJTZXNzaW9uSWQiOiJzZXNzaW9uLXRlc3QtMTIzIn0=",
+        "approximateArrivalTimestamp": 1234567890.123
+      },
+      "eventSource": "aws:kinesis",
+      "eventVersion": "1.0",
+      "eventID": "shardId-000000000000:49590338271490256608559692538361571095921575989136588898",
+      "eventName": "aws:kinesis:record",
+      "invokeIdentityArn": "arn:aws:iam::123456789012:role/lambda-role",
+      "awsRegion": "us-east-1",
+      "eventSourceARN": "arn:aws:kinesis:us-east-1:123456789012:stream/transcription-stream"
+    }
+  ]
+}

@@ -106,6 +106,72 @@ async def handle_transcription_event(event: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+async def handle_transcription_batch(event: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Handle a batch of transcription events from Event Router
+    
+    Args:
+        event: Lambda event containing batch of transcription events
+    
+    Returns:
+        Response with processing results
+    """
+    agent = get_agent()
+    
+    session_id = event.get("sessionId")
+    events = event.get("events", [])
+    
+    if not session_id or not events:
+        return {
+            "statusCode": 400,
+            "body": json.dumps({
+                "error": "Missing sessionId or events"
+            })
+        }
+    
+    logger.info(f"Processing batch of {len(events)} transcription events for session {session_id}")
+    
+    # Load context for this session
+    context = None
+    
+    # Process each event in the batch
+    processed_count = 0
+    for event_data in events:
+        try:
+            # Parse transcription event
+            transcription = TranscriptionEvent(
+                session_id=event_data.get("sessionId", session_id),
+                timestamp=event_data.get("timestamp"),
+                speaker=event_data.get("speaker"),
+                text=event_data.get("text"),
+                is_partial=event_data.get("isPartial", False),
+                confidence=event_data.get("confidence", 0.0),
+                sentiment=event_data.get("sentiment")
+            )
+            
+            # Process transcription
+            context = await agent.process_transcription(transcription, context)
+            processed_count += 1
+            
+        except Exception as e:
+            logger.error(f"Error processing transcription event: {e}", exc_info=True)
+            # Continue processing other events
+    
+    logger.info(f"Successfully processed {processed_count}/{len(events)} events")
+    
+    import time
+    
+    return {
+        "success": True,
+        "requestId": f"batch-{session_id}-{int(time.time() * 1000)}",
+        "output": {
+            "session_id": session_id,
+            "processed_count": processed_count,
+            "total_count": len(events)
+        }
+    }
+
+
 async def handle_session_start(event: Dict[str, Any]) -> Dict[str, Any]:
     """
     Handle session start event
@@ -170,23 +236,29 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         Lambda response
     """
     import asyncio
+    import time
     
     try:
         logger.info(f"Received event: {json.dumps(event)}")
         
+        # Determine event type
+        action = event.get("action")
         event_type = event.get("type", "transcription")
         
-        if event_type == "transcription":
+        # Handle different event types
+        if action == "process_transcription_batch":
+            result = asyncio.run(handle_transcription_batch(event))
+        elif event_type == "transcription":
             result = asyncio.run(handle_transcription_event(event))
-        elif event_type == "session_start":
+        elif event_type == "session_start" or action == "start_session":
             result = asyncio.run(handle_session_start(event))
-        elif event_type == "session_end":
+        elif event_type == "session_end" or action == "end_session":
             result = asyncio.run(handle_session_end(event))
         else:
             return {
                 "statusCode": 400,
                 "body": json.dumps({
-                    "error": f"Unknown event type: {event_type}"
+                    "error": f"Unknown event type: {event_type} or action: {action}"
                 })
             }
         

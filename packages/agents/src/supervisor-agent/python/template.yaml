@@ -1,0 +1,26 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Supervisor Agent - Local Testing Template
+
+Globals:
+  Function:
+    Timeout: 60
+    MemorySize: 512
+    Runtime: python3.11
+
+Resources:
+  SupervisorAgentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: supervisor_agent.handler.handler
+      Environment:
+        Variables:
+          AGENTCORE_MEMORY_ENDPOINT: https://mock-memory.example.com
+          AGENTCORE_GATEWAY_ENDPOINT: https://mock-gateway.example.com
+          AGENTCORE_IDENTITY_ENDPOINT: https://mock-identity.example.com
+          AGENTCORE_RUNTIME_ENDPOINT: https://mock-runtime.example.com
+          WEBSOCKET_API_ENDPOINT: wss://mock-websocket.example.com
+          AWS_REGION: us-east-1
+          LOG_LEVEL: DEBUG
+          INTENT_ANALYSIS_MODEL: anthropic.claude-3-sonnet-20240229-v1:0

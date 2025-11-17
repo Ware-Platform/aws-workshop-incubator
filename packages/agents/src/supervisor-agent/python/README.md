@@ -39,8 +39,8 @@ python/
 ### Local Development
 
 ```bash
-# Create virtual environment
-python3.11 -m venv venv
+# Create virtual environment (Python 3.11+ required, 3.13 works fine)
+python3 -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
 
 # Install dependencies
@@ -49,6 +49,11 @@ pip install -r requirements.txt
 # Install in development mode
 pip install -e .
 ```
+
+**Note**: If you don't have Python 3.11+, install it first:
+- **macOS**: `brew install python@3.11` or use the version you have (3.13 works)
+- **Ubuntu/Debian**: `sudo apt install python3.11`
+- **Windows**: Download from [python.org](https://www.python.org/downloads/)
 
 ### Testing
 
@@ -212,3 +217,113 @@ The agent integrates with AgentCore Observability for:
 ## License
 
 Copyright (c) 2024. All rights reserved.
+
+
+## Troubleshooting
+
+### Installation Issues
+
+#### "Could not find a version that satisfies the requirement aws-agentcore-runtime"
+
+The `aws-agentcore-runtime` and `strands-agents` packages are AWS-specific and only available in the Lambda runtime environment. For local development:
+
+1. **Remove these dependencies** from requirements.txt (already done in the updated version)
+2. **Use mocked tests** which don't require these packages
+3. **Deploy to AWS** to test with real AgentCore services
+
+The updated `requirements.txt` has removed these dependencies for local development.
+
+#### "No module named 'asyncio'"
+
+The `asyncio` module is built into Python 3.4+, so you don't need to install it separately. Remove it from requirements.txt if present.
+
+### Running Locally
+
+For local development without AWS services:
+
+```bash
+# Install dependencies
+pip install -r requirements.txt
+
+# Run tests (uses mocked AWS clients)
+pytest tests/ -v
+
+# Run specific test
+pytest tests/test_agent.py::test_start_session -v
+```
+
+### AWS Credentials
+
+For testing with real AWS services, configure credentials:
+
+```bash
+# Option 1: AWS CLI
+aws configure
+
+# Option 2: Environment variables
+export AWS_ACCESS_KEY_ID="your-key"
+export AWS_SECRET_ACCESS_KEY="your-secret"
+export AWS_REGION="us-east-1"
+
+# Option 3: AWS SSO
+aws sso login --profile your-profile
+export AWS_PROFILE=your-profile
+```
+
+### Import Errors
+
+If you get import errors when running the agent:
+
+```bash
+# Make sure you're in the virtual environment
+source venv/bin/activate
+
+# Reinstall in development mode
+pip install -e .
+
+# Or add to PYTHONPATH
+export PYTHONPATH="${PYTHONPATH}:$(pwd)/src"
+```
+
+### Testing Without Deployment
+
+The agent is designed for AWS Lambda deployment, but you can test the logic locally:
+
+```python
+# Example: Test intent analysis locally
+from supervisor_agent.intent_analyzer import IntentAnalyzer
+from supervisor_agent.config import SupervisorAgentConfig, AgentCoreConfig
+
+config = SupervisorAgentConfig(
+    agentcore=AgentCoreConfig(
+        memory_endpoint="https://test.com",
+        gateway_endpoint="https://test.com",
+        identity_endpoint="https://test.com",
+        runtime_endpoint="https://test.com",
+        region="us-east-1"
+    )
+)
+
+analyzer = IntentAnalyzer(config)
+intent = analyzer.analyze_keywords("I have a problem with my laptop")
+print(intent)
+```
+
+### Common Errors
+
+**Error**: `ModuleNotFoundError: No module named 'supervisor_agent'`
+**Solution**: Install the package in development mode: `pip install -e .`
+
+**Error**: `botocore.exceptions.NoCredentialsError`
+**Solution**: Configure AWS credentials (see above) or use mocked tests
+
+**Error**: `ClientError: An error occurred (AccessDeniedException)`
+**Solution**: Ensure your AWS IAM role/user has permissions for Bedrock, AgentCore services
+
+### Development Tips
+
+1. **Use pytest fixtures** for common test setup (see `tests/test_agent.py`)
+2. **Mock AWS services** using `pytest-mock` or `moto` for unit tests
+3. **Test locally first** before deploying to AWS
+4. **Use environment variables** for configuration instead of hardcoding
+5. **Check CloudWatch Logs** when debugging deployed Lambda functions

@@ -1,0 +1,19 @@
+{
+  "agent_name": "knowledgebase-agent",
+  "agent_version": "1.0.0",
+  "agentcore": {
+    "gateway_endpoint": "${AGENTCORE_GATEWAY_ENDPOINT}",
+    "identity_endpoint": "${AGENTCORE_IDENTITY_ENDPOINT}",
+    "runtime_endpoint": "${AGENTCORE_RUNTIME_ENDPOINT}",
+    "region": "${AWS_REGION}"
+  },
+  "confluence": {
+    "mcp_server_name": "confluence-mcp-server",
+    "timeout_seconds": 30,
+    "max_retries": 3,
+    "rate_limit_per_second": 10,
+    "max_results": 5
+  },
+  "log_level": "INFO",
+  "response_timeout_seconds": 30
+}

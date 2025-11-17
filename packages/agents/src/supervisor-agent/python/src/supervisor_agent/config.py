@@ -44,6 +44,35 @@ class MemoryConfig(BaseModel):
     )
 
 
+class ErrorHandlingConfig(BaseModel):
+    """Error handling and retry configuration"""
+    
+    max_retries: int = Field(
+        default=3,
+        description="Maximum number of retries for failed operations"
+    )
+    base_backoff_seconds: float = Field(
+        default=1.0,
+        description="Base delay for exponential backoff in seconds"
+    )
+    max_backoff_seconds: float = Field(
+        default=30.0,
+        description="Maximum delay for exponential backoff in seconds"
+    )
+    enable_jitter: bool = Field(
+        default=True,
+        description="Add random jitter to backoff delays"
+    )
+    timeout_seconds: int = Field(
+        default=30,
+        description="Default timeout for operations in seconds"
+    )
+    enable_graceful_degradation: bool = Field(
+        default=True,
+        description="Enable graceful degradation when sub-agents fail"
+    )
+
+
 class SupervisorAgentConfig(BaseModel):
     """Main configuration for Supervisor Agent"""
     
@@ -65,6 +94,11 @@ class SupervisorAgentConfig(BaseModel):
         description="Memory configuration"
     )
     
+    error_handling: ErrorHandlingConfig = Field(
+        default_factory=ErrorHandlingConfig,
+        description="Error handling and retry configuration"
+    )
+    
     websocket_endpoint: Optional[str] = Field(
         default=None,
         description="WebSocket API endpoint for sending insights to Web App"
@@ -82,12 +116,12 @@ class SupervisorAgentConfig(BaseModel):
     
     max_sub_agent_retries: int = Field(
         default=3,
-        description="Maximum number of retries for sub-agent calls"
+        description="Maximum number of retries for sub-agent calls (deprecated: use error_handling.max_retries)"
     )
     
     sub_agent_timeout_seconds: int = Field(
         default=30,
-        description="Timeout for sub-agent calls in seconds"
+        description="Timeout for sub-agent calls in seconds (deprecated: use error_handling.timeout_seconds)"
     )
 
     class Config:

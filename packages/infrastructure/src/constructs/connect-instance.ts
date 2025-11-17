@@ -198,8 +198,9 @@ export class ConnectInstance extends Construct {
     // Contact flow definition in JSON format
     // This flow:
     // 1. Invokes Lambda to initialize session
-    // 2. Starts media streaming for Transcribe
-    // 3. Routes call to operator queue
+    // 2. Sets contact attributes with session metadata
+    // 3. Starts media streaming for Transcribe with session metadata
+    // 4. Routes call to operator queue
     const contactFlowContent = {
       Version: '2019-10-30',
       StartAction: 'InitializeCall',
@@ -210,6 +211,29 @@ export class ConnectInstance extends Construct {
           Parameters: {
             FunctionArn: callHandlerFunction.functionArn,
             TimeLimit: '8',
+          },
+          Transitions: {
+            NextAction: 'SetSessionAttributes',
+            Errors: [
+              {
+                NextAction: 'SetSessionAttributes',
+                ErrorType: 'NoMatchingError',
+              },
+            ],
+            Conditions: [],
+          },
+        },
+        {
+          Identifier: 'SetSessionAttributes',
+          Type: 'UpdateContactAttributes',
+          Parameters: {
+            Attributes: {
+              sessionId: '$.External.sessionId',
+              contactId: '$.External.contactId',
+              customerPhoneNumber: '$.External.customerPhoneNumber',
+              operatorId: '$.External.operatorId',
+              transcribeSessionId: '$.External.transcribeSessionId',
+            },
           },
           Transitions: {
             NextAction: 'StartMediaStreaming',
@@ -231,6 +255,11 @@ export class ConnectInstance extends Construct {
               AgentAudio: true,
             },
             MediaStreamTypes: ['AUDIO'],
+            // Pass session metadata to Transcribe
+            MediaStreamingConfiguration: {
+              Enabled: true,
+              ParticipantRole: 'CUSTOMER',
+            },
           },
           Transitions: {
             NextAction: 'SetQueue',

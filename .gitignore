@@ -12,3 +12,5 @@ cdk.out
 coverage
 .next
 build
+.kiro/
+.vscode/

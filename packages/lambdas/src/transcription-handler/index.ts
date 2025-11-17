@@ -1,5 +1,20 @@
 import { KinesisStreamEvent, KinesisStreamRecord } from 'aws-lambda';
-import { TranscriptionEvent } from '@agentcore-service-desk/shared-types';
+import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
+import { ApiGatewayManagementApiClient, PostToConnectionCommand } from '@aws-sdk/client-apigatewaymanagementapi';
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { DynamoDBDocumentClient, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { TranscriptionEvent, WebSocketMessage } from '@agentcore-service-desk/shared-types';
+
+// Environment variables
+const EVENT_ROUTER_FUNCTION_NAME = process.env.EVENT_ROUTER_FUNCTION_NAME || '';
+const WEBSOCKET_API_ENDPOINT = process.env.WEBSOCKET_API_ENDPOINT || '';
+const CONNECTIONS_TABLE = process.env.CONNECTIONS_TABLE_NAME || '';
+
+// Initialize AWS clients
+const lambdaClient = new LambdaClient({});
+const dynamoClient = new DynamoDBClient({});
+const docClient = DynamoDBDocumentClient.from(dynamoClient);
+let apiGatewayClient: ApiGatewayManagementApiClient | null = null;
 
 /**
  * Lambda function to process real-time transcription events from Amazon Transcribe
@@ -33,19 +48,134 @@ export const handler = async (event: KinesisStreamEvent): Promise<void> => {
       partial: transcriptionEvents.length - finalTranscriptions.length,
     });
 
-    // TODO: In future tasks, send transcription events to:
-    // 1. Event Router Lambda (which forwards to Supervisor Agent)
-    // 2. WebSocket API (for real-time UI updates)
-    // 3. DynamoDB (for session storage)
+    // Send all transcription events (including partial) to WebSocket for real-time UI updates
+    if (transcriptionEvents.length > 0) {
+      await Promise.allSettled(
+        transcriptionEvents.map((event) => sendToWebSocket(event))
+      );
+    }
 
+    // Send final transcriptions to Event Router Lambda (which forwards to Supervisor Agent)
     if (finalTranscriptions.length > 0) {
-      console.log('Final transcriptions ready for processing:', finalTranscriptions);
+      await sendToEventRouter(finalTranscriptions);
+      console.log('Sent final transcriptions to Event Router', {
+        count: finalTranscriptions.length,
+      });
     }
   } catch (error) {
     console.error('Error in transcription handler:', error);
     throw error;
   }
 };
+
+/**
+ * Send transcription events to Event Router Lambda
+ */
+async function sendToEventRouter(events: TranscriptionEvent[]): Promise<void> {
+  if (!EVENT_ROUTER_FUNCTION_NAME) {
+    console.warn('EVENT_ROUTER_FUNCTION_NAME not configured, skipping Event Router invocation');
+    return;
+  }
+
+  try {
+    const command = new InvokeCommand({
+      FunctionName: EVENT_ROUTER_FUNCTION_NAME,
+      InvocationType: 'Event', // Async invocation
+      Payload: Buffer.from(JSON.stringify(events)),
+    });
+
+    await lambdaClient.send(command);
+    console.log('Invoked Event Router Lambda', { eventCount: events.length });
+  } catch (error) {
+    console.error('Failed to invoke Event Router Lambda', { error });
+    throw error;
+  }
+}
+
+/**
+ * Send transcription event to WebSocket for real-time UI updates
+ */
+async function sendToWebSocket(event: TranscriptionEvent): Promise<void> {
+  if (!WEBSOCKET_API_ENDPOINT || !CONNECTIONS_TABLE) {
+    console.warn('WebSocket not configured, skipping WebSocket send');
+    return;
+  }
+
+  try {
+    // Get connection ID for this session
+    const connectionId = await getConnectionIdForSession(event.sessionId);
+
+    if (!connectionId) {
+      console.debug('No active connection for session', { sessionId: event.sessionId });
+      return;
+    }
+
+    // Initialize API Gateway client if needed
+    if (!apiGatewayClient) {
+      apiGatewayClient = new ApiGatewayManagementApiClient({
+        endpoint: WEBSOCKET_API_ENDPOINT,
+      });
+    }
+
+    // Create WebSocket message
+    const message: WebSocketMessage = {
+      type: 'transcription',
+      data: event,
+    };
+
+    // Send to connection
+    await apiGatewayClient.send(
+      new PostToConnectionCommand({
+        ConnectionId: connectionId,
+        Data: Buffer.from(JSON.stringify(message)),
+      })
+    );
+
+    console.debug('Sent transcription to WebSocket', {
+      sessionId: event.sessionId,
+      connectionId,
+    });
+  } catch (error: any) {
+    // Log but don't throw - WebSocket delivery is best-effort
+    if (error.statusCode === 410 || error.$metadata?.httpStatusCode === 410) {
+      console.debug('Connection is stale', { sessionId: event.sessionId });
+    } else {
+      console.error('Failed to send to WebSocket', { error });
+    }
+  }
+}
+
+/**
+ * Get WebSocket connection ID for a session
+ */
+async function getConnectionIdForSession(sessionId: string): Promise<string | null> {
+  try {
+    const result = await docClient.send(
+      new QueryCommand({
+        TableName: CONNECTIONS_TABLE,
+        IndexName: 'sessionIdIndex',
+        KeyConditionExpression: 'sessionId = :sessionId',
+        FilterExpression: '#status = :status',
+        ExpressionAttributeNames: {
+          '#status': 'status',
+        },
+        ExpressionAttributeValues: {
+          ':sessionId': sessionId,
+          ':status': 'connected',
+        },
+      })
+    );
+
+    if (result.Items && result.Items.length > 0) {
+      return result.Items[0].connectionId as string;
+    }
+
+    return null;
+  } catch (error) {
+    console.error('Error querying connection for session', { sessionId, error });
+    return null;
+  }
+}
 
 /**
  * Process a single Kinesis record containing Transcribe output

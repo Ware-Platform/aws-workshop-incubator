@@ -31,6 +31,12 @@ export interface EnvironmentConfig {
     throttleRateLimit: number;
     throttleBurstLimit: number;
   };
+  
+  // Monitoring configuration
+  monitoring?: {
+    alarmEmails?: string[];
+    logRetentionDays?: number;
+  };
 }
 
 const devConfig: EnvironmentConfig = {
@@ -53,6 +59,10 @@ const devConfig: EnvironmentConfig = {
   websocket: {
     throttleRateLimit: 100,
     throttleBurstLimit: 200,
+  },
+  monitoring: {
+    alarmEmails: [],
+    logRetentionDays: 90,
   },
 };
 
@@ -77,6 +87,10 @@ const stagingConfig: EnvironmentConfig = {
     throttleRateLimit: 500,
     throttleBurstLimit: 1000,
   },
+  monitoring: {
+    alarmEmails: [],
+    logRetentionDays: 90,
+  },
 };
 
 const prodConfig: EnvironmentConfig = {
@@ -99,6 +113,10 @@ const prodConfig: EnvironmentConfig = {
   websocket: {
     throttleRateLimit: 1000,
     throttleBurstLimit: 2000,
+  },
+  monitoring: {
+    alarmEmails: [],
+    logRetentionDays: 90,
   },
 };
 

@@ -23,6 +23,11 @@ export interface WebSocketApiProps {
   defaultHandler: lambda.IFunction;
 
   /**
+   * Lambda function to authorize WebSocket connections (optional)
+   */
+  authorizerHandler?: lambda.IFunction;
+
+  /**
    * Stage name for the WebSocket API
    */
   stageName?: string;
@@ -44,7 +49,7 @@ export class WebSocketApi extends Construct {
 
     const stageName = props.stageName || 'prod';
 
-    // Create DynamoDB table for connection management
+    // Create DynamoDB table for connection management with encryption
     this.connectionsTable = new dynamodb.Table(this, 'ConnectionsTable', {
       tableName: `service-desk-connections-${stageName}`,
       partitionKey: {
@@ -55,6 +60,8 @@ export class WebSocketApi extends Construct {
       removalPolicy: cdk.RemovalPolicy.DESTROY,
       timeToLiveAttribute: 'ttl',
       pointInTimeRecovery: true,
+      encryption: dynamodb.TableEncryption.AWS_MANAGED,
+      stream: dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
     });
 
     // Add GSI for session ID lookups
@@ -71,6 +78,26 @@ export class WebSocketApi extends Construct {
     this.connectionsTable.grantReadWriteData(props.connectHandler);
     this.connectionsTable.grantReadWriteData(props.disconnectHandler);
     this.connectionsTable.grantReadWriteData(props.defaultHandler);
+
+    // Create Lambda authorizer if provided
+    let authorizer: apigatewayv2.IWebSocketRouteAuthorizer | undefined;
+    if (props.authorizerHandler) {
+      // Note: WebSocket authorizers in CDK require custom implementation
+      // The authorizer will be configured via CfnAuthorizer
+      const cfnAuthorizer = new apigatewayv2.CfnAuthorizer(this, 'WebSocketAuthorizer', {
+        apiId: '', // Will be set after API creation
+        authorizerType: 'REQUEST',
+        authorizerUri: `arn:aws:apigateway:${cdk.Stack.of(this).region}:lambda:path/2015-03-31/functions/${props.authorizerHandler.functionArn}/invocations`,
+        identitySource: ['route.request.querystring.token'],
+        name: `${stageName}-websocket-authorizer`,
+      });
+
+      // Grant API Gateway permission to invoke authorizer
+      props.authorizerHandler.addPermission('ApiGatewayInvoke', {
+        principal: new iam.ServicePrincipal('apigateway.amazonaws.com'),
+        sourceArn: `arn:aws:execute-api:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:*/*`,
+      });
+    }
 
     // Create WebSocket API
     this.api = new apigatewayv2.WebSocketApi(this, 'WebSocketApi', {
@@ -95,6 +122,12 @@ export class WebSocketApi extends Construct {
         ),
       },
     });
+
+    // Update authorizer with API ID if provided
+    if (props.authorizerHandler) {
+      const cfnAuthorizer = this.node.findChild('WebSocketAuthorizer') as apigatewayv2.CfnAuthorizer;
+      cfnAuthorizer.apiId = this.api.apiId;
+    }
 
     // Create WebSocket stage
     this.stage = new apigatewayv2.WebSocketStage(this, 'WebSocketStage', {

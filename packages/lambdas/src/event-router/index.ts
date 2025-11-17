@@ -276,49 +276,66 @@ async function sendToSupervisorAgent(
 }
 
 /**
- * Invoke Supervisor Agent via AgentCore Runtime API
- * Note: This is a placeholder implementation. In production, this would use the actual
- * AWS Bedrock AgentCore Runtime API client
+ * Invoke Supervisor Agent via Lambda (direct invocation)
+ * In production with AgentCore Runtime, this would use Bedrock Agent Runtime API
  */
 async function invokeSupervisorAgent(request: AgentCoreRequest): Promise<AgentCoreResponse> {
-  // TODO: Replace with actual AgentCore Runtime API call when available
-  // For now, this is a mock implementation for development
-
-  if (!AGENTCORE_RUNTIME_ENDPOINT) {
-    console.warn('AGENTCORE_RUNTIME_ENDPOINT not configured, using mock response');
+  if (!SUPERVISOR_AGENT_ID) {
+    console.warn('SUPERVISOR_AGENT_ID not configured, using mock response');
     return {
       requestId: `mock-${Date.now()}`,
       agentId: request.agentId,
       sessionId: request.sessionId,
-      output: { message: 'Mock response - AgentCore not configured' },
+      output: { message: 'Mock response - Supervisor Agent not configured' },
       status: 'success',
     };
   }
 
-  // Actual implementation would use AWS SDK for Bedrock AgentCore
-  // Example:
-  // const client = new BedrockAgentRuntimeClient({});
-  // const command = new InvokeAgentCommand({
-  //   agentId: request.agentId,
-  //   sessionId: request.sessionId,
-  //   inputText: JSON.stringify(request.input),
-  // });
-  // const response = await client.send(command);
+  try {
+    // For now, invoke Supervisor Agent Lambda directly
+    // In production with AgentCore Runtime, this would use:
+    // const client = new BedrockAgentRuntimeClient({});
+    // const command = new InvokeAgentCommand({
+    //   agentId: request.agentId,
+    //   sessionId: request.sessionId,
+    //   inputText: JSON.stringify(request.input),
+    // });
+    // const response = await client.send(command);
 
-  // For now, simulate API call
-  const response = await fetch(AGENTCORE_RUNTIME_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(request),
-  });
+    const lambdaClient = new (await import('@aws-sdk/client-lambda')).LambdaClient({});
+    const command = new (await import('@aws-sdk/client-lambda')).InvokeCommand({
+      FunctionName: SUPERVISOR_AGENT_ID,
+      InvocationType: 'RequestResponse', // Synchronous invocation
+      Payload: Buffer.from(JSON.stringify({
+        action: 'process_transcription_batch',
+        sessionId: request.sessionId,
+        events: request.input.data.events,
+        metadata: request.metadata,
+      })),
+    });
 
-  if (!response.ok) {
-    throw new Error(`AgentCore API error: ${response.status} ${response.statusText}`);
+    const response = await lambdaClient.send(command);
+
+    if (response.FunctionError) {
+      throw new Error(`Supervisor Agent error: ${response.FunctionError}`);
+    }
+
+    const payload = response.Payload
+      ? JSON.parse(Buffer.from(response.Payload).toString())
+      : {};
+
+    return {
+      requestId: payload.requestId || `req-${Date.now()}`,
+      agentId: request.agentId,
+      sessionId: request.sessionId,
+      output: payload.output || payload,
+      status: payload.success !== false ? 'success' : 'error',
+      error: payload.error,
+    };
+  } catch (error) {
+    console.error('Error invoking Supervisor Agent', { error });
+    throw error;
   }
-
-  return (await response.json()) as AgentCoreResponse;
 }
 
 /**

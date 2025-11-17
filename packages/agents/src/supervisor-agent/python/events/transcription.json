@@ -1,0 +1,17 @@
+{
+  "type": "transcription",
+  "transcription": {
+    "session_id": "test-session-123",
+    "timestamp": 1234567890.0,
+    "speaker": "CLIENT",
+    "text": "I have a problem with my laptop, it won't turn on",
+    "is_partial": false,
+    "confidence": 0.95
+  },
+  "context": {
+    "session_id": "test-session-123",
+    "client_phone": "+1234567890",
+    "operator_id": "operator-001",
+    "start_time": "2024-01-01T10:00:00Z"
+  }
+}

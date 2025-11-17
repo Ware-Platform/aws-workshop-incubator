@@ -88,7 +88,7 @@ export class AgentCoreObservability extends Construct {
     // Create CloudWatch Log Group for agent operations
     this.agentLogGroup = new logs.LogGroup(this, 'AgentLogGroup', {
       logGroupName: `/aws/bedrock/agentcore/agents/${environment}`,
-      retention: logs.RetentionDays.ONE_MONTH,
+      retention: logs.RetentionDays.THREE_MONTHS,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 

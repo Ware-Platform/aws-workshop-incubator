@@ -75,7 +75,7 @@ class SubAgentClient:
         retry_count: int = 0
     ) -> SubAgentResponse:
         """
-        Invoke a sub-agent
+        Invoke a sub-agent via Lambda function with error handling and retry logic
         
         Args:
             request: Sub-agent request
@@ -101,55 +101,121 @@ class SubAgentClient:
         try:
             start_time = datetime.utcnow()
             
-            # Prepare input for the agent
-            input_text = json.dumps({
+            # Get Lambda function name from environment or use agent name
+            import os
+            function_name_env = f"{request.agent_name.upper().replace('-', '_')}_FUNCTION_NAME"
+            function_name = os.environ.get(function_name_env, request.agent_name)
+            
+            # Prepare payload for the sub-agent
+            payload = {
                 'action': request.action,
                 'parameters': request.parameters,
                 'context': request.context
-            })
+            }
             
-            # Invoke agent via Bedrock Agent Runtime
-            response = self.bedrock_runtime.invoke_agent(
-                agentId=request.agent_name,
-                agentAliasId='LATEST',
-                sessionId=f"supervisor-{uuid.uuid4()}",
-                inputText=input_text,
-                enableTrace=True
-            )
+            logger.info(f"Invoking sub-agent {request.agent_name} (function: {function_name})")
+            
+            # Invoke Lambda function with timeout
+            lambda_client = boto3.client('lambda', region_name=self.region)
+            
+            # Wrap invocation with timeout
+            try:
+                response = await asyncio.wait_for(
+                    asyncio.get_event_loop().run_in_executor(
+                        None,
+                        lambda: lambda_client.invoke(
+                            FunctionName=function_name,
+                            InvocationType='RequestResponse',
+                            Payload=json.dumps(payload).encode('utf-8')
+                        )
+                    ),
+                    timeout=request.timeout_seconds
+                )
+            except asyncio.TimeoutError:
+                raise asyncio.TimeoutError(f"Sub-agent {request.agent_name} timed out after {request.timeout_seconds}s")
             
             # Parse response
-            result = self._parse_agent_response(response)
+            if response.get('FunctionError'):
+                error_msg = f"Lambda function error: {response.get('FunctionError')}"
+                
+                # Check if this is a retryable error
+                if retry_count < self.max_retries:
+                    wait_time = self._calculate_backoff(retry_count)
+                    logger.warning(
+                        f"Sub-agent {request.agent_name} function error, "
+                        f"retrying in {wait_time}s... (attempt {retry_count + 1}/{self.max_retries})"
+                    )
+                    await asyncio.sleep(wait_time)
+                    return await self.invoke_agent(request, retry_count + 1)
+                
+                raise Exception(error_msg)
+            
+            payload_bytes = response['Payload'].read()
+            result = json.loads(payload_bytes.decode('utf-8'))
             
             end_time = datetime.utcnow()
             execution_time = (end_time - start_time).total_seconds()
             
+            # Check if the sub-agent returned success
+            if result.get('success') is False:
+                error_info = result.get('error', {'code': 'AGENT_ERROR', 'message': 'Unknown error'})
+                
+                # Check if error is retryable
+                if self._is_retryable_error(error_info) and retry_count < self.max_retries:
+                    wait_time = self._calculate_backoff(retry_count)
+                    logger.warning(
+                        f"Sub-agent {request.agent_name} returned retryable error ({error_info.get('code')}), "
+                        f"retrying in {wait_time}s... (attempt {retry_count + 1}/{self.max_retries})"
+                    )
+                    await asyncio.sleep(wait_time)
+                    return await self.invoke_agent(request, retry_count + 1)
+                
+                return SubAgentResponse(
+                    agent_name=request.agent_name,
+                    request_id=result.get('request_id', str(uuid.uuid4())),
+                    timestamp=end_time.isoformat(),
+                    success=False,
+                    error=error_info,
+                    metadata={
+                        'execution_time': execution_time,
+                        'mcp_server': agent_config.get('mcp_server'),
+                        'retry_count': retry_count
+                    }
+                )
+            
+            # Extract data from result
+            # Service Desk Agent returns 'tickets', Knowledgebase Agent returns 'articles'
+            data = result.get('tickets') or result.get('articles') or result.get('data')
+            
             return SubAgentResponse(
                 agent_name=request.agent_name,
-                request_id=str(uuid.uuid4()),
+                request_id=result.get('request_id', str(uuid.uuid4())),
                 timestamp=end_time.isoformat(),
                 success=True,
-                data=result,
+                data=data,
                 metadata={
                     'execution_time': execution_time,
-                    'mcp_server': agent_config.get('mcp_server')
+                    'mcp_server': agent_config.get('mcp_server'),
+                    'retry_count': retry_count,
+                    **result.get('metadata', {})
                 }
             )
             
         except ClientError as e:
             error_code = e.response.get('Error', {}).get('Code', '')
             
-            # Handle retryable errors
-            if error_code in ['ThrottlingException', 'ServiceUnavailable'] and retry_count < self.max_retries:
-                wait_time = 2 ** retry_count  # Exponential backoff
+            # Handle retryable errors with exponential backoff
+            if self._is_retryable_aws_error(error_code) and retry_count < self.max_retries:
+                wait_time = self._calculate_backoff(retry_count)
                 logger.warning(
-                    f"Sub-agent {request.agent_name} error ({error_code}), "
+                    f"Sub-agent {request.agent_name} AWS error ({error_code}), "
                     f"retrying in {wait_time}s... (attempt {retry_count + 1}/{self.max_retries})"
                 )
                 await asyncio.sleep(wait_time)
                 return await self.invoke_agent(request, retry_count + 1)
             
             # Return error response
-            logger.error(f"Sub-agent invocation failed: {e}")
+            logger.error(f"Sub-agent invocation failed after {retry_count} retries: {e}")
             return SubAgentResponse(
                 agent_name=request.agent_name,
                 request_id=str(uuid.uuid4()),
@@ -160,12 +226,23 @@ class SubAgentClient:
                     'message': str(e)
                 },
                 metadata={
-                    'retry_count': retry_count
+                    'retry_count': retry_count,
+                    'max_retries': self.max_retries
                 }
             )
         
-        except asyncio.TimeoutError:
-            logger.error(f"Sub-agent {request.agent_name} timed out after {self.timeout}s")
+        except asyncio.TimeoutError as e:
+            # Retry on timeout
+            if retry_count < self.max_retries:
+                wait_time = self._calculate_backoff(retry_count)
+                logger.warning(
+                    f"Sub-agent {request.agent_name} timed out, "
+                    f"retrying in {wait_time}s... (attempt {retry_count + 1}/{self.max_retries})"
+                )
+                await asyncio.sleep(wait_time)
+                return await self.invoke_agent(request, retry_count + 1)
+            
+            logger.error(f"Sub-agent {request.agent_name} timed out after {retry_count} retries")
             return SubAgentResponse(
                 agent_name=request.agent_name,
                 request_id=str(uuid.uuid4()),
@@ -173,15 +250,27 @@ class SubAgentClient:
                 success=False,
                 error={
                     'code': 'TIMEOUT',
-                    'message': f"Sub-agent timed out after {self.timeout} seconds"
+                    'message': f"Sub-agent timed out after {request.timeout_seconds} seconds"
                 },
                 metadata={
-                    'timeout_seconds': self.timeout
+                    'timeout_seconds': request.timeout_seconds,
+                    'retry_count': retry_count,
+                    'max_retries': self.max_retries
                 }
             )
         
         except Exception as e:
-            logger.error(f"Unexpected error invoking sub-agent: {e}")
+            # Retry on unexpected errors
+            if retry_count < self.max_retries:
+                wait_time = self._calculate_backoff(retry_count)
+                logger.warning(
+                    f"Sub-agent {request.agent_name} unexpected error, "
+                    f"retrying in {wait_time}s... (attempt {retry_count + 1}/{self.max_retries})"
+                )
+                await asyncio.sleep(wait_time)
+                return await self.invoke_agent(request, retry_count + 1)
+            
+            logger.error(f"Unexpected error invoking sub-agent after {retry_count} retries: {e}", exc_info=True)
             return SubAgentResponse(
                 agent_name=request.agent_name,
                 request_id=str(uuid.uuid4()),
@@ -191,8 +280,75 @@ class SubAgentClient:
                     'code': 'UNKNOWN_ERROR',
                     'message': str(e)
                 },
-                metadata={}
+                metadata={
+                    'retry_count': retry_count,
+                    'max_retries': self.max_retries
+                }
             )
+    
+    def _calculate_backoff(self, retry_count: int) -> float:
+        """
+        Calculate exponential backoff wait time
+        
+        Args:
+            retry_count: Current retry attempt
+            
+        Returns:
+            Wait time in seconds
+        """
+        # Exponential backoff: 1s, 2s, 4s, 8s, etc.
+        base_delay = 1.0
+        max_delay = 30.0
+        
+        delay = min(base_delay * (2 ** retry_count), max_delay)
+        
+        # Add jitter to prevent thundering herd
+        import random
+        jitter = random.uniform(0, 0.1 * delay)
+        
+        return delay + jitter
+    
+    def _is_retryable_aws_error(self, error_code: str) -> bool:
+        """
+        Check if an AWS error code is retryable
+        
+        Args:
+            error_code: AWS error code
+            
+        Returns:
+            True if retryable
+        """
+        retryable_codes = [
+            'ThrottlingException',
+            'ServiceUnavailable',
+            'TooManyRequestsException',
+            'RequestTimeout',
+            'InternalServerError',
+            'ServiceException'
+        ]
+        return error_code in retryable_codes
+    
+    def _is_retryable_error(self, error: Dict[str, str]) -> bool:
+        """
+        Check if a sub-agent error is retryable
+        
+        Args:
+            error: Error dictionary with 'code' and 'message'
+            
+        Returns:
+            True if retryable
+        """
+        error_code = error.get('code', '')
+        
+        retryable_codes = [
+            'MCP_SERVER_UNAVAILABLE',
+            'MCP_SERVER_TIMEOUT',
+            'CONNECTION_ERROR',
+            'RATE_LIMIT',
+            'TEMPORARY_ERROR'
+        ]
+        
+        return error_code in retryable_codes
     
     def _parse_agent_response(self, response: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -223,34 +379,98 @@ class SubAgentClient:
         requests: list[SubAgentRequest]
     ) -> list[SubAgentResponse]:
         """
-        Invoke multiple sub-agents in parallel
+        Invoke multiple sub-agents in parallel with error handling
+        
+        This method implements graceful degradation by:
+        - Executing all requests in parallel
+        - Catching and handling exceptions for individual requests
+        - Returning partial results even if some requests fail
         
         Args:
             requests: List of sub-agent requests
             
         Returns:
-            List of sub-agent responses
+            List of sub-agent responses (may include error responses)
         """
+        if not requests:
+            logger.warning("No sub-agent requests to invoke")
+            return []
+        
+        logger.info(f"Invoking {len(requests)} sub-agents in parallel")
+        
+        # Create tasks for parallel execution
         tasks = [self.invoke_agent(request) for request in requests]
+        
+        # Execute all tasks, catching exceptions
         responses = await asyncio.gather(*tasks, return_exceptions=True)
         
-        # Handle any exceptions
+        # Handle any exceptions that weren't caught by invoke_agent
         results = []
         for i, response in enumerate(responses):
             if isinstance(response, Exception):
-                logger.error(f"Sub-agent request {i} raised exception: {response}")
+                logger.error(
+                    f"Sub-agent request {i} ({requests[i].agent_name}) raised unhandled exception: {response}",
+                    exc_info=response
+                )
                 results.append(SubAgentResponse(
                     agent_name=requests[i].agent_name,
                     request_id=str(uuid.uuid4()),
                     timestamp=datetime.utcnow().isoformat(),
                     success=False,
                     error={
-                        'code': 'EXCEPTION',
+                        'code': 'UNHANDLED_EXCEPTION',
                         'message': str(response)
                     },
-                    metadata={}
+                    metadata={
+                        'exception_type': type(response).__name__
+                    }
                 ))
             else:
                 results.append(response)
         
+        # Log summary
+        success_count = sum(1 for r in results if r.success)
+        failure_count = len(results) - success_count
+        
+        logger.info(
+            f"Sub-agent invocation complete: {success_count} succeeded, {failure_count} failed"
+        )
+        
         return results
+    
+    async def invoke_with_fallback(
+        self,
+        request: SubAgentRequest,
+        fallback_data: Optional[Dict[str, Any]] = None
+    ) -> SubAgentResponse:
+        """
+        Invoke a sub-agent with fallback data if it fails
+        
+        Args:
+            request: Sub-agent request
+            fallback_data: Optional fallback data to return on failure
+            
+        Returns:
+            Sub-agent response (with fallback data if failed and fallback provided)
+        """
+        response = await self.invoke_agent(request)
+        
+        # If failed and fallback data provided, return success with fallback
+        if not response.success and fallback_data is not None:
+            logger.info(
+                f"Sub-agent {request.agent_name} failed, using fallback data"
+            )
+            return SubAgentResponse(
+                agent_name=request.agent_name,
+                request_id=response.request_id,
+                timestamp=response.timestamp,
+                success=True,
+                data=fallback_data,
+                metadata={
+                    **response.metadata,
+                    'fallback': True,
+                    'original_error': response.error
+                }
+            )
+        
+        return response

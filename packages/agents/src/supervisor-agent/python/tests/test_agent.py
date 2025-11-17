@@ -291,7 +291,7 @@ async def test_delegate_to_sub_agents_knowledge_search(agent):
 
 @pytest.mark.asyncio
 async def test_delegate_handles_sub_agent_failure(agent):
-    """Test handling of sub-agent failures"""
+    """Test handling of sub-agent failures with graceful degradation"""
     agent.sub_agent_client.get_agent_for_capability = MagicMock(return_value="service-desk-agent")
     agent.sub_agent_client.invoke_multiple = AsyncMock(return_value=[
         SubAgentResponse(
@@ -324,6 +324,13 @@ async def test_delegate_handles_sub_agent_failure(agent):
     assert len(context.sub_agent_responses) == 1
     assert context.sub_agent_responses[0].success is False
     
-    # Should have created an error insight
-    assert len(context.insights_sent) == 1
+    # Should have created two insights: one error insight and one general fallback
+    assert len(context.insights_sent) == 2
     assert context.insights_sent[0].type == "error"
+    assert "ticket system" in context.insights_sent[0].data["message"]
+    assert context.insights_sent[0].data["is_temporary"] is True
+    
+    # Second insight should be general fallback guidance
+    assert context.insights_sent[1].type == "general"
+    assert "unavailable" in context.insights_sent[1].data["message"]
+    assert "suggestions" in context.insights_sent[1].data

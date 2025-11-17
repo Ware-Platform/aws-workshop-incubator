@@ -15,6 +15,13 @@ import { AgentCoreGateway } from '../constructs/agentcore-gateway';
 import { AgentCoreObservability } from '../constructs/agentcore-observability';
 import { SupervisorAgent } from '../constructs/supervisor-agent';
 import { ServiceDeskAgent } from '../constructs/service-desk-agent';
+import { KnowledgebaseAgent } from '../constructs/knowledgebase-agent';
+import { AuditTrail } from '../constructs/audit-trail';
+import { OperatorAuth } from '../constructs/operator-auth';
+import { DataEncryption } from '../constructs/data-encryption';
+import { DataRetention } from '../constructs/data-retention';
+import { MonitoringDashboards } from '../constructs/monitoring-dashboards';
+import { MonitoringAlarms } from '../constructs/monitoring-alarms';
 
 export interface ServiceDeskStackProps extends cdk.StackProps {
   config: EnvironmentConfig;
@@ -35,11 +42,26 @@ export class ServiceDeskStack extends cdk.Stack {
   public readonly agentCoreObservability: AgentCoreObservability;
   public readonly supervisorAgent: SupervisorAgent;
   public readonly serviceDeskAgent: ServiceDeskAgent;
+  public readonly knowledgebaseAgent: KnowledgebaseAgent;
+  public readonly auditTrail: AuditTrail;
+  public readonly operatorAuth: OperatorAuth;
+  public readonly authorizerFunction: lambda.IFunction;
+  public readonly dataEncryption: DataEncryption;
+  public readonly dataRetention: DataRetention;
+  public readonly monitoringDashboards: MonitoringDashboards;
+  public readonly monitoringAlarms: MonitoringAlarms;
 
   constructor(scope: Construct, id: string, props: ServiceDeskStackProps) {
     super(scope, id, props);
 
     const { config } = props;
+
+    // Create data encryption infrastructure
+    this.dataEncryption = new DataEncryption(this, 'DataEncryption', {
+      environment: config.environment,
+      enableKeyRotation: true,
+      keyDeletionWindowDays: 30,
+    });
 
     // Create Lambda function for call handling
     this.callHandlerFunction = new nodejs.NodejsFunction(this, 'CallHandlerFunction', {
@@ -53,7 +75,7 @@ export class ServiceDeskStack extends cdk.Stack {
         ENVIRONMENT: config.environment,
         LOG_LEVEL: 'INFO',
       },
-      logRetention: logs.RetentionDays.ONE_MONTH,
+      logRetention: logs.RetentionDays.THREE_MONTHS,
       description: 'Handles Amazon Connect call events and initializes sessions',
     });
 
@@ -72,7 +94,7 @@ export class ServiceDeskStack extends cdk.Stack {
           ENVIRONMENT: config.environment,
           LOG_LEVEL: 'INFO',
         },
-        logRetention: logs.RetentionDays.ONE_MONTH,
+        logRetention: logs.RetentionDays.THREE_MONTHS,
         description: 'Processes real-time transcription events from Amazon Transcribe',
         bundling: {
           externalModules: ['@agentcore-service-desk/shared-types'],
@@ -108,6 +130,38 @@ export class ServiceDeskStack extends cdk.Stack {
     // Grant Connect permissions to use Transcribe
     this.transcribeAnalytics.grantTranscribePermissions(connectTranscribeRole);
 
+    // Create Cognito authentication for operators
+    this.operatorAuth = new OperatorAuth(this, 'OperatorAuth', {
+      environment: config.environment,
+      enableMfa: true,
+      sessionDurationMinutes: 480, // 8 hours
+    });
+
+    // Create Lambda authorizer for WebSocket API
+    this.authorizerFunction = new nodejs.NodejsFunction(this, 'WebSocketAuthorizerFunction', {
+      functionName: `${config.environment}-websocket-authorizer`,
+      entry: path.join(__dirname, '../../../lambdas/src/websocket-authorizer/index.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_20_X,
+      memorySize: 256,
+      timeout: cdk.Duration.seconds(10),
+      environment: {
+        ENVIRONMENT: config.environment,
+        LOG_LEVEL: 'INFO',
+        USER_POOL_ID: this.operatorAuth.userPool.userPoolId,
+        CLIENT_ID: this.operatorAuth.userPoolClient.userPoolClientId,
+      },
+      logRetention: logs.RetentionDays.THREE_MONTHS,
+      description: 'Authorizes WebSocket connections using Cognito JWT tokens',
+      bundling: {
+        externalModules: [],
+        nodeModules: ['aws-jwt-verify'],
+      },
+    });
+
+    // Grant authorizer permission to validate tokens
+    this.operatorAuth.grantTokenValidation(this.authorizerFunction);
+
     // Create Lambda function for WebSocket $connect handler
     const connectHandlerFunction = new nodejs.NodejsFunction(this, 'ConnectHandlerFunction', {
       functionName: `${config.environment}-websocket-connect`,
@@ -120,7 +174,7 @@ export class ServiceDeskStack extends cdk.Stack {
         ENVIRONMENT: config.environment,
         LOG_LEVEL: 'INFO',
       },
-      logRetention: logs.RetentionDays.ONE_MONTH,
+      logRetention: logs.RetentionDays.THREE_MONTHS,
       description: 'Handles WebSocket connection events',
     });
 
@@ -136,7 +190,7 @@ export class ServiceDeskStack extends cdk.Stack {
         ENVIRONMENT: config.environment,
         LOG_LEVEL: 'INFO',
       },
-      logRetention: logs.RetentionDays.ONE_MONTH,
+      logRetention: logs.RetentionDays.THREE_MONTHS,
       description: 'Handles WebSocket disconnection events',
     });
 
@@ -152,15 +206,16 @@ export class ServiceDeskStack extends cdk.Stack {
         ENVIRONMENT: config.environment,
         LOG_LEVEL: 'INFO',
       },
-      logRetention: logs.RetentionDays.ONE_MONTH,
+      logRetention: logs.RetentionDays.THREE_MONTHS,
       description: 'Handles WebSocket default route messages',
     });
 
-    // Create WebSocket API with Lambda integrations
+    // Create WebSocket API with Lambda integrations and authorizer
     this.webSocketApi = new WebSocketApi(this, 'WebSocketApi', {
       connectHandler: connectHandlerFunction,
       disconnectHandler: disconnectHandlerFunction,
       defaultHandler: defaultHandlerFunction,
+      authorizerHandler: this.authorizerFunction,
       stageName: config.environment,
       enableLogging: true,
     });
@@ -183,7 +238,7 @@ export class ServiceDeskStack extends cdk.Stack {
         LOG_LEVEL: 'INFO',
         CONNECTIONS_TABLE_NAME: this.webSocketApi.connectionsTable.tableName,
       },
-      logRetention: logs.RetentionDays.ONE_MONTH,
+      logRetention: logs.RetentionDays.THREE_MONTHS,
       description: 'Manages call session lifecycle and state',
     });
 
@@ -207,7 +262,7 @@ export class ServiceDeskStack extends cdk.Stack {
         MAX_RETRIES: '3',
         RETRY_DELAY_MS: '1000',
       },
-      logRetention: logs.RetentionDays.ONE_MONTH,
+      logRetention: logs.RetentionDays.THREE_MONTHS,
       description: 'Routes transcription events to Supervisor Agent',
     });
 
@@ -225,7 +280,7 @@ export class ServiceDeskStack extends cdk.Stack {
         CONNECTIONS_TABLE_NAME: this.webSocketApi.connectionsTable.tableName,
         WEBSOCKET_API_ENDPOINT: this.webSocketApi.apiUrl.replace('wss://', 'https://'),
       },
-      logRetention: logs.RetentionDays.ONE_MONTH,
+      logRetention: logs.RetentionDays.THREE_MONTHS,
       description: 'Publishes agent insights to WebSocket connections',
     });
 
@@ -233,12 +288,13 @@ export class ServiceDeskStack extends cdk.Stack {
     this.webSocketApi.connectionsTable.grantReadWriteData(this.insightsPublisherFunction);
     this.webSocketApi.grantPostToConnection(this.insightsPublisherFunction);
 
-    // Create AgentCore Memory configuration
+    // Create AgentCore Memory configuration with encryption
     this.agentCoreMemory = new AgentCoreMemory(this, 'AgentCoreMemory', {
       environment: config.environment,
       shortTermRetentionDays: 1,
       longTermRetentionDays: config.agentCore.memoryRetentionDays,
       enableEncryption: true,
+      encryptionKey: this.dataEncryption.masterKey,
     });
 
     // Create AgentCore Identity with token vaults for MCP servers
@@ -344,6 +400,101 @@ export class ServiceDeskStack extends cdk.Stack {
     // Grant Supervisor Agent permission to invoke Service Desk Agent
     this.serviceDeskAgent.grantInvoke(this.supervisorAgent.function);
 
+    // Create Knowledgebase Agent (sub-agent for Confluence knowledge base search)
+    this.knowledgebaseAgent = new KnowledgebaseAgent(this, 'KnowledgebaseAgent', {
+      gatewayEndpoint: `https://gateway.agentcore.${this.region}.amazonaws.com`,
+      identityEndpoint: `https://identity.agentcore.${this.region}.amazonaws.com`,
+      runtimeEndpoint: `https://runtime.agentcore.${this.region}.amazonaws.com`,
+      confluenceMcpServerName: 'confluence-mcp-server',
+      confluenceTimeoutSeconds: 30,
+      confluenceMaxRetries: 3,
+      confluenceRateLimit: 10,
+      maxResults: 5,
+      logLevel: 'INFO',
+      responseTimeoutSeconds: 60,
+    });
+
+    // Grant Knowledgebase Agent access to AgentCore services
+    this.agentCoreGateway.grantInvoke(this.knowledgebaseAgent.function);
+    this.agentCoreObservability.grantMetricsAccess(this.knowledgebaseAgent.function);
+
+    // Grant Supervisor Agent permission to invoke Knowledgebase Agent
+    this.knowledgebaseAgent.grantInvoke(this.supervisorAgent.function);
+
+    // Create data retention and cleanup policies
+    this.dataRetention = new DataRetention(this, 'DataRetention', {
+      environment: config.environment,
+      connectionsTable: this.webSocketApi.connectionsTable,
+      agentCoreMemoryId: this.agentCoreMemory.memoryStoreId,
+      callRecordingsBucket: this.dataEncryption.callRecordingsBucket,
+      retentionDays: config.agentCore.memoryRetentionDays,
+      cleanupSchedule: 'cron(0 2 * * ? *)', // Daily at 2 AM UTC
+    });
+
+    // Create CloudTrail audit logging
+    this.auditTrail = new AuditTrail(this, 'AuditTrail', {
+      environment: config.environment,
+      s3RetentionDays: 90,
+      cloudWatchRetentionDays: logs.RetentionDays.THREE_MONTHS,
+      enableDataEvents: true,
+      enableInsights: true,
+    });
+
+    // Add specific Lambda function event selectors for detailed audit logging
+    this.auditTrail.addLambdaEventSelector([
+      this.callHandlerFunction.functionArn,
+      this.transcriptionHandlerFunction.functionArn,
+      this.sessionManagerFunction.functionArn,
+      this.eventRouterFunction.functionArn,
+      this.insightsPublisherFunction.functionArn,
+      this.supervisorAgent.function.functionArn,
+      this.serviceDeskAgent.function.functionArn,
+      this.knowledgebaseAgent.function.functionArn,
+    ]);
+
+    // Create comprehensive monitoring dashboards
+    this.monitoringDashboards = new MonitoringDashboards(this, 'MonitoringDashboards', {
+      environment: config.environment,
+      lambdaFunctions: {
+        callHandler: this.callHandlerFunction,
+        transcriptionHandler: this.transcriptionHandlerFunction,
+        sessionManager: this.sessionManagerFunction,
+        eventRouter: this.eventRouterFunction,
+        insightsPublisher: this.insightsPublisherFunction,
+        supervisorAgent: this.supervisorAgent.function,
+        serviceDeskAgent: this.serviceDeskAgent.function,
+        knowledgebaseAgent: this.knowledgebaseAgent.function,
+        dataCleanup: this.dataRetention.cleanupFunction,
+      },
+      dynamoTables: {
+        connections: this.webSocketApi.connectionsTable,
+      },
+      agentCoreMemoryId: this.agentCoreMemory.memoryStoreId,
+      agentCoreGatewayId: this.agentCoreGateway.gatewayId,
+    });
+
+    // Create monitoring alarms
+    this.monitoringAlarms = new MonitoringAlarms(this, 'MonitoringAlarms', {
+      environment: config.environment,
+      alarmTopic: this.agentCoreObservability.alarmTopic,
+      alarmEmails: config.monitoring?.alarmEmails,
+      lambdaFunctions: {
+        callHandler: this.callHandlerFunction,
+        transcriptionHandler: this.transcriptionHandlerFunction,
+        sessionManager: this.sessionManagerFunction,
+        eventRouter: this.eventRouterFunction,
+        insightsPublisher: this.insightsPublisherFunction,
+        supervisorAgent: this.supervisorAgent.function,
+        serviceDeskAgent: this.serviceDeskAgent.function,
+        knowledgebaseAgent: this.knowledgebaseAgent.function,
+      },
+      transcribeErrorThreshold: 5,
+      agentCoreErrorThreshold: 5,
+      mcpServerErrorThreshold: 3,
+      latencyThreshold: 5000,
+      lambdaErrorRateThreshold: 5,
+    });
+
     // Stack outputs for reference
     new cdk.CfnOutput(this, 'Environment', {
       value: config.environment,
@@ -418,6 +569,88 @@ export class ServiceDeskStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'ServiceDeskAgentFunctionArn', {
       value: this.serviceDeskAgent.function.functionArn,
       description: 'Service Desk Agent Lambda Function ARN',
+    });
+
+    new cdk.CfnOutput(this, 'KnowledgebaseAgentFunctionArn', {
+      value: this.knowledgebaseAgent.function.functionArn,
+      description: 'Knowledgebase Agent Lambda Function ARN',
+    });
+
+    new cdk.CfnOutput(this, 'CloudTrailLogBucket', {
+      value: this.auditTrail.logBucket.bucketName,
+      description: 'S3 bucket for CloudTrail audit logs',
+    });
+
+    new cdk.CfnOutput(this, 'CloudTrailLogGroup', {
+      value: this.auditTrail.logGroup.logGroupName,
+      description: 'CloudWatch Logs group for CloudTrail',
+    });
+
+    new cdk.CfnOutput(this, 'CloudTrailName', {
+      value: this.auditTrail.trail.trailArn,
+      description: 'CloudTrail trail ARN for audit logging',
+    });
+
+    new cdk.CfnOutput(this, 'CloudWatchInsightsUrl', {
+      value: `https://console.aws.amazon.com/cloudwatch/home?region=${this.region}#logsV2:logs-insights$3FqueryDetail$3D~(end~0~start~-3600~timeType~'RELATIVE~unit~'seconds~editorString~'fields*20*40timestamp*2c*20eventName*2c*20userIdentity.principalId*2c*20sourceIPAddress*0a*7c*20filter*20eventType*20*3d*20*22AwsApiCall*22*0a*7c*20sort*20*40timestamp*20desc~isLiveTail~false~queryId~'${this.auditTrail.logGroup.logGroupName.replace(/\//g, '*2f')}~source~(~'${this.auditTrail.logGroup.logGroupName}))`,
+      description: 'CloudWatch Insights URL for audit log queries',
+    });
+
+    new cdk.CfnOutput(this, 'CognitoUserPoolId', {
+      value: this.operatorAuth.userPool.userPoolId,
+      description: 'Cognito User Pool ID for operator authentication',
+    });
+
+    new cdk.CfnOutput(this, 'CognitoUserPoolClientId', {
+      value: this.operatorAuth.userPoolClient.userPoolClientId,
+      description: 'Cognito User Pool Client ID for Web App',
+    });
+
+    new cdk.CfnOutput(this, 'CognitoIdentityPoolId', {
+      value: this.operatorAuth.identityPool.ref,
+      description: 'Cognito Identity Pool ID',
+    });
+
+    new cdk.CfnOutput(this, 'CognitoJwtIssuer', {
+      value: this.operatorAuth.getJwtIssuer(),
+      description: 'JWT issuer URL for token validation',
+    });
+
+    new cdk.CfnOutput(this, 'AuthorizerFunctionArn', {
+      value: this.authorizerFunction.functionArn,
+      description: 'WebSocket Authorizer Lambda Function ARN',
+    });
+
+    new cdk.CfnOutput(this, 'MasterEncryptionKeyId', {
+      value: this.dataEncryption.masterKey.keyId,
+      description: 'KMS Master Encryption Key ID',
+    });
+
+    new cdk.CfnOutput(this, 'MasterEncryptionKeyArn', {
+      value: this.dataEncryption.masterKey.keyArn,
+      description: 'KMS Master Encryption Key ARN',
+    });
+
+    if (this.dataEncryption.callRecordingsBucket) {
+      new cdk.CfnOutput(this, 'CallRecordingsBucket', {
+        value: this.dataEncryption.callRecordingsBucket.bucketName,
+        description: 'S3 bucket for encrypted call recordings',
+      });
+    }
+
+    new cdk.CfnOutput(this, 'DataCleanupFunctionArn', {
+      value: this.dataRetention.cleanupFunction.functionArn,
+      description: 'Data cleanup Lambda function ARN',
+    });
+
+    new cdk.CfnOutput(this, 'GdprDeleteFunctionArn', {
+      value: this.dataRetention.gdprDeleteFunction.functionArn,
+      description: 'GDPR deletion Lambda function ARN',
+    });
+
+    new cdk.CfnOutput(this, 'DataRetentionPeriod', {
+      value: `${config.agentCore.memoryRetentionDays} days`,
+      description: 'Data retention period',
     });
   }
 }
